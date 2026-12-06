@@ -175,14 +175,17 @@ function loop(now){
 }
 
 const LOSE_LINES = ['лооох', 'я думал, ты можешь лучше', 'ничего, я тут до 9', 'почти почти', 'постарайся, постарайся'];
+let lastLose = -1;
 function showLose(){
   const box = document.getElementById('msgs'), btn = document.getElementById('retry');
   box.innerHTML = ''; btn.style.visibility = 'hidden';
   show('lose');
-  LOSE_LINES.forEach((txt, i) => setTimeout(() => {
-    const d = document.createElement('div'); d.className = 'bubble'; d.textContent = txt; box.appendChild(d); sfx.pop();
-    if (i === LOSE_LINES.length-1) setTimeout(() => btn.style.visibility = 'visible', 400);
-  }, 500 + i*750));
+  let i; do { i = Math.floor(Math.random()*LOSE_LINES.length); } while (i === lastLose && LOSE_LINES.length > 1);
+  lastLose = i;
+  setTimeout(() => {
+    const d = document.createElement('div'); d.className = 'bubble'; d.textContent = LOSE_LINES[i]; box.appendChild(d); sfx.pop();
+    setTimeout(() => btn.style.visibility = 'visible', 500);
+  }, 500);
 }
 
 /* ---------- рисование ---------- */
