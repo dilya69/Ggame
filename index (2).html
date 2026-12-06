@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Ловец звёзд</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap">
+<style>
+  :root { --pink:#ff7eb6; --mint:#7ef0c8; --gold:#ffd666; --ink:#fff4fa; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#14082b; color:var(--ink); overflow:hidden; touch-action:none; user-select:none;
+    font-family:"Fredoka","Trebuchet MS",system-ui,sans-serif; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .screen { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; padding:24px; text-align:center; background:rgba(20,8,43,.82); backdrop-filter:blur(6px); }
+  .screen.hidden { display:none; }
+  .card { width:100%; max-width:340px; padding:30px 24px; border-radius:28px; display:flex; flex-direction:column; gap:14px; align-items:center;
+    background:linear-gradient(160deg,rgba(255,126,182,.22),rgba(126,240,200,.12)); border:1.5px solid rgba(255,214,102,.45);
+    box-shadow:0 0 40px rgba(255,126,182,.25); }
+  h1 { margin:0; font-size:30px; line-height:1.2; font-weight:600; color:var(--gold); text-shadow:0 0 18px rgba(255,214,102,.5); }
+  p { margin:0; font-size:18px; line-height:1.45; }
+  p b { color:var(--gold); font-weight:600; }
+  button.go { margin-top:6px; padding:14px 40px; font:600 20px "Fredoka",system-ui,sans-serif; border:0; border-radius:999px;
+    background:linear-gradient(135deg,var(--pink),#ffa6cf); color:#3a1250; box-shadow:0 6px 22px rgba(255,126,182,.55); }
+  button.go:active { transform:scale(.95); }
+  #mute { position:fixed; right:14px; bottom:calc(14px + env(safe-area-inset-bottom,0px)); width:44px; height:44px; border-radius:50%;
+    border:1.5px solid rgba(255,255,255,.3); background:rgba(255,255,255,.1); font-size:20px; color:#fff; z-index:5; padding:0; }
+  /* проигрыш: сообщения как в чате */
+  #msgs { display:flex; flex-direction:column; gap:10px; width:100%; max-width:340px; align-items:flex-start; }
+  .bubble { padding:11px 18px; border-radius:20px 20px 20px 6px; font-size:21px; background:rgba(255,255,255,.14);
+    border:1px solid rgba(255,255,255,.2); opacity:0; transform:translateY(10px) scale(.96); animation:pop .35s forwards; }
+  .bubble:nth-child(even) { align-self:flex-end; border-radius:20px 20px 6px 20px; background:rgba(255,126,182,.25); }
+  @keyframes pop { to { opacity:1; transform:none; } }
+  /* победа: только картинки */
+  #hands { display:flex; gap:14px; }
+  .hand { width:92px; height:92px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:50px;
+    background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.35),rgba(255,126,182,.3)); border:2px solid rgba(255,214,102,.6);
+    box-shadow:0 0 30px rgba(255,214,102,.45); opacity:0; animation:pop .5s forwards, bob 2.4s ease-in-out infinite; }
+  .hand:nth-child(1) { animation-delay:.1s,.6s; } .hand:nth-child(2) { animation-delay:.35s,.9s; } .hand:nth-child(3) { animation-delay:.6s,1.2s; }
+  @keyframes bob { 50% { transform:translateY(-10px); } }
+  @media (prefers-reduced-motion:reduce) { .hand { animation:pop .01s forwards; } }
+  @media (max-width:360px) { .hand { width:78px; height:78px; font-size:42px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="mute" aria-label="Звук">🔊</button>
+
+<div class="screen" id="menu">
+  <div class="card">
+    <h1>Что ж, ты почти выиграла, Тась, осталось немного</h1>
+    <p>Веди пальцем и лови золотые звёзды. Шипов лучше избегать: сердечек всего 3.</p>
+    <p>Поймай <b>25 звёзд</b>, и квест пройден.</p>
+    <button class="go" id="start">Играть</button>
+  </div>
+</div>
+
+<div class="screen hidden" id="lose">
+  <div id="msgs"></div>
+  <button class="go" id="retry" style="visibility:hidden">Ещё раз</button>
+</div>
+
+<div class="screen hidden" id="win">
+  <div id="hands"><div class="hand">🪨</div><div class="hand">✂️</div><div class="hand">📄</div></div>
+</div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); tg.disableVerticalSwipes && tg.disableVerticalSwipes(); tg.setHeaderColor && tg.setHeaderColor('#14082b'); tg.setBackgroundColor && tg.setBackgroundColor('#14082b'); } catch(e){} }
+const buzz = t => { try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(t); } catch(e){} };
+
+/* ---------- звук ---------- */
+let AC = null, muted = false;
+function audio(){ if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } if(AC && AC.state==='suspended') AC.resume(); }
+function tone(f,d,type,vol,when,slide){
+  if(!AC || muted) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t0 = AC.currentTime + (when||0);
+  o.type = type||'sine'; o.frequency.setValueAtTime(f,t0);
+  if(slide) o.frequency.exponentialRampToValueAtTime(Math.max(40,f+slide), t0+d);
+  g.gain.setValueAtTime(vol||.15,t0); g.gain.exponentialRampToValueAtTime(.001,t0+d);
+  o.connect(g); g.connect(AC.destination); o.start(t0); o.stop(t0+d);
+}
+const sfx = {
+  star(){ tone(880,.12,'triangle',.2); tone(1320,.2,'triangle',.15,.07); },
+  hit(){ tone(180,.4,'sawtooth',.22,0,-110); },
+  win(){ [523,659,784,1047,1319,1568].forEach((f,i)=>tone(f,.5,'triangle',.2,i*.13)); },
+  lose(){ [392,349,311,262].forEach((f,i)=>tone(f,.4,'square',.09,i*.2)); },
+  pop(){ tone(660,.1,'sine',.12); }
+};
+const prog = [[220,262,330],[175,220,262],[262,330,392],[196,247,294]];
+let step = 0;
+setInterval(() => {
+  if(state!=='play' || muted || !AC) return;
+  const ch = prog[(step>>3)%4];
+  tone(ch[step%3]*2,.22,'sine',.05);
+  if(step%8===0) tone(ch[0]/2,1,'sine',.08);
+  step++;
+}, 230);
+const muteBtn = document.getElementById('mute');
+muteBtn.onclick = () => { audio(); muted = !muted; muteBtn.textContent = muted ? '🔇' : '🔊'; };
+
+/* ---------- игра ---------- */
+const GOAL = 25;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, dpr;
+function resize(){ dpr = Math.min(devicePixelRatio||1, 2); W = innerWidth; H = innerHeight;
+  cv.width = W*dpr; cv.height = H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); }
+addEventListener('resize', resize); resize();
+
+const sky = Array.from({length:70}, () => ({x:Math.random(), y:Math.random(), r:Math.random()*1.6+.4, ph:Math.random()*6, v:Math.random()*10+4}));
+
+let state = 'menu', t=0, lives=3, caught=0, stars=[], spikes=[], bits=[], px=0, py=0, tx=0, ty=0, inv=0, spawnT=0, waveT=0, shake=0, last=0;
+
+function reset(){
+  t = 0; lives = 3; caught = 0; stars = []; spikes = []; bits = [];
+  px = tx = W/2; py = ty = H*0.78; inv = 0; spawnT = 0.5; waveT = 14; shake = 0;
+}
+function show(id){ ['menu','lose','win'].forEach(s => document.getElementById(s).classList.toggle('hidden', s !== id)); }
+
+function start(){ audio(); reset(); state = 'play'; show(null); last = performance.now(); requestAnimationFrame(loop); }
+document.getElementById('start').onclick = start;
+document.getElementById('retry').onclick = start;
+
+function move(e){ if(state!=='play') return; tx = e.clientX; ty = Math.min(Math.max(e.clientY - 50, H*0.35), H - 50); }
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); move(e); });
+cv.addEventListener('pointermove', move);
+
+const speedNow = () => Math.min(150 + t*6, 400);
+
+function spawn(){
+  const s = speedNow();
+  if (Math.random() < 0.3) stars.push({x:30+Math.random()*(W-60), y:-20, v:s*0.8, r:13, a:Math.random()*6});
+  else spikes.push({x:20+Math.random()*(W-40), y:-30, v:s*(0.9+Math.random()*0.5), r:14+Math.random()*10,
+    dx:t>10 ? (Math.random()-0.5)*90 : 0, a:Math.random()*6});
+}
+function wave(){
+  const gapW = 120, gx = 40 + Math.random()*(W-80-gapW), v = Math.min(speedNow(), 260), stepX = 34;
+  for (let x = 17; x < W; x += stepX) if (x < gx || x > gx+gapW) spikes.push({x, y:-30, v, r:15, dx:0, a:0});
+  stars.push({x:gx+gapW/2, y:-30, v, r:13, a:0});
+}
+function burst(x,y,c,n){ for(let i=0;i<(n||12);i++){ const a=Math.random()*6.28, v=60+Math.random()*140; bits.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:.55,c,s:3+Math.random()*3}); } }
+
+function loop(now){
+  if (state !== 'play') return;
+  const dt = Math.min((now-last)/1000, 0.05); last = now; t += dt;
+
+  px += (tx-px)*Math.min(1, dt*14); py += (ty-py)*Math.min(1, dt*14);
+  if (Math.random() < 0.6) bits.push({x:px+(Math.random()-.5)*8, y:py+14, vx:0, vy:40, l:.35, c:'#7ef0c8', s:3});
+  spawnT -= dt; if (spawnT <= 0){ spawn(); spawnT = Math.max(0.28, 0.85 - t*0.012); }
+  waveT -= dt; if (waveT <= 0 && t > 12){ wave(); waveT = 11; }
+  inv = Math.max(0, inv-dt); shake = Math.max(0, shake-dt*30);
+
+  for (const s of stars){ s.y += s.v*dt; s.a += dt*3; }
+  for (const s of spikes){ s.y += s.v*dt; s.x += s.dx*dt; s.a += dt*2; if (s.x<10||s.x>W-10) s.dx = -s.dx; }
+
+  stars = stars.filter(s => {
+    if (Math.hypot(s.x-px, s.y-py) < s.r + 20){ caught++; burst(s.x, s.y, '#ffd666'); sfx.star(); try{tg&&tg.HapticFeedback&&tg.HapticFeedback.impactOccurred('light');}catch(e){} return false; }
+    return s.y < H+30;
+  });
+  spikes = spikes.filter(s => {
+    if (!inv && Math.hypot(s.x-px, s.y-py) < s.r*0.8 + 12){
+      lives--; inv = 1.3; shake = 10; burst(px, py, '#ff7eb6', 16); sfx.hit(); buzz('error'); return false;
+    }
+    return s.y < H+40;
+  });
+  bits = bits.filter(b => { b.x+=b.vx*dt; b.y+=b.vy*dt; b.l-=dt; return b.l>0; });
+
+  draw(now/1000);
+
+  if (caught >= GOAL){ state='win'; sfx.win(); buzz('success'); setTimeout(() => show('win'), 350); return; }
+  if (lives <= 0){ state='lose'; sfx.lose(); showLose(); return; }
+  requestAnimationFrame(loop);
+}
+
+const LOSE_LINES = ['лооох', 'я думал, ты можешь лучше', 'ничего, я тут до 9', 'почти почти', 'постарайся, постарайся'];
+function showLose(){
+  const box = document.getElementById('msgs'), btn = document.getElementById('retry');
+  box.innerHTML = ''; btn.style.visibility = 'hidden';
+  show('lose');
+  LOSE_LINES.forEach((txt, i) => setTimeout(() => {
+    const d = document.createElement('div'); d.className = 'bubble'; d.textContent = txt; box.appendChild(d); sfx.pop();
+    if (i === LOSE_LINES.length-1) setTimeout(() => btn.style.visibility = 'visible', 400);
+  }, 500 + i*750));
+}
+
+/* ---------- рисование ---------- */
+function starPath(x,y,r,rot){
+  ctx.beginPath();
+  for(let i=0;i<10;i++){ const rr = i%2 ? r*0.45 : r, a = rot + i*Math.PI/5 - Math.PI/2; ctx.lineTo(x+Math.cos(a)*rr, y+Math.sin(a)*rr); }
+  ctx.closePath();
+}
+function drawBg(time){
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#14082b'); g.addColorStop(.6,'#2a1049'); g.addColorStop(1,'#4a1858');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  const m = ctx.createRadialGradient(W*.8,H*.14,0,W*.8,H*.14,90);
+  m.addColorStop(0,'rgba(255,214,102,.28)'); m.addColorStop(1,'rgba(255,214,102,0)');
+  ctx.fillStyle = m; ctx.fillRect(0,0,W,H);
+  for (const s of sky){
+    s.y += s.v/H*0.016; if (s.y > 1) s.y = 0;
+    ctx.globalAlpha = .35 + .35*Math.sin(time*2 + s.ph);
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s.x*W, s.y*H, s.r, 0, 6.28); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function draw(time){
+  ctx.save();
+  drawBg(time);
+  if (shake) ctx.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
+
+  for (const b of bits){ ctx.globalAlpha = Math.min(1,b.l*2.5); ctx.fillStyle = b.c; ctx.fillRect(b.x, b.y, b.s, b.s); }
+  ctx.globalAlpha = 1;
+
+  ctx.shadowColor = '#ffd666'; ctx.shadowBlur = 18;
+  for (const s of stars){ starPath(s.x, s.y, s.r+5, Math.sin(s.a)*0.35); ctx.fillStyle = '#ffd666'; ctx.fill(); }
+  ctx.shadowColor = '#ff4f8b'; ctx.shadowBlur = 14;
+  for (const s of spikes){
+    ctx.beginPath();
+    for(let i=0;i<12;i++){ const rr = i%2 ? s.r*0.5 : s.r*1.1, a = s.a + i*Math.PI/6; ctx.lineTo(s.x+Math.cos(a)*rr, s.y+Math.sin(a)*rr); }
+    ctx.closePath(); ctx.fillStyle = '#12051f'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#ff4f8b'; ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+
+  if (!inv || Math.floor(inv*10)%2){
+    ctx.shadowColor = '#7ef0c8'; ctx.shadowBlur = 22;
+    const gr = ctx.createRadialGradient(px-5,py-6,2,px,py,18);
+    gr.addColorStop(0,'#d6fff0'); gr.addColorStop(1,'#4fd9ae');
+    ctx.beginPath(); ctx.arc(px, py, 17, 0, 6.28); ctx.fillStyle = gr; ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ff7eb6'; ctx.beginPath(); ctx.arc(px-9, py-14, 4.5, 0, 6.28); ctx.arc(px-2, py-16, 4.5, 0, 6.28); ctx.fill(); // бантик
+    ctx.fillStyle = '#2a1049';
+    ctx.beginPath(); ctx.arc(px-5.5, py-2, 2.6, 0, 6.28); ctx.arc(px+5.5, py-2, 2.6, 0, 6.28); ctx.fill();
+    ctx.beginPath(); ctx.arc(px, py+3, 6, 0.25, Math.PI-0.25); ctx.lineWidth = 2; ctx.strokeStyle = '#2a1049'; ctx.stroke();
+  }
+  ctx.restore();
+
+  // верхняя панель
+  const top = 36;
+  ctx.font = '600 22px "Fredoka","Trebuchet MS",system-ui,sans-serif'; ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left'; ctx.fillStyle = '#ffd666'; ctx.fillText('★ ' + caught + ' / ' + GOAL, 16, top);
+  ctx.textAlign = 'right';
+  for (let i=0;i<3;i++){ ctx.fillStyle = i < lives ? '#ff7eb6' : 'rgba(255,255,255,.2)'; ctx.fillText('♥', W-16 - (2-i)*26, top); }
+  ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.beginPath(); ctx.roundRect(16, top+22, W-32, 8, 4); ctx.fill();
+  const gb = ctx.createLinearGradient(16,0,W-16,0); gb.addColorStop(0,'#ff7eb6'); gb.addColorStop(1,'#ffd666');
+  if (caught){ ctx.fillStyle = gb; ctx.beginPath(); ctx.roundRect(16, top+22, Math.max(8,(W-32)*caught/GOAL), 8, 4); ctx.fill(); }
+}
+
+drawBg(0);
+</script>
+</body>
+</html>
